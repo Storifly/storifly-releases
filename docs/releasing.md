@@ -12,6 +12,8 @@ The private build publishes the Mac or Mac/Windows candidate as an immutable rel
 
 The `npm-pilot` job publishes those exact bytes with npm provenance under `next`. Test `npx @storifly/desktop@next install` with the pilot. Capture the public tag, original candidate run ID, installer and package digests, pilot results and current stable tags before promotion.
 
+npm can accept a package for processing several minutes before its version and provenance appear in the registry. The pilot job waits up to ten minutes after an accepted upload. If that wait expires, check `npm view @storifly/desktop@<version> dist --json` for the saved integrity and provenance before retrying the failed job. Once the matching version is visible, the retry only verifies it.
+
 If GitHub missed the initial release event, dispatch `operation=build` **on its immutable tag**. If npm publication failed after the tarball was tested and attested, recover using the original run. This verifies the saved bytes again and accepts an existing npm version only when its integrity and provenance match. The original GitHub Actions artifact is retained for 90 days.
 
 ```sh

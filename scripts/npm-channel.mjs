@@ -29,38 +29,45 @@ export async function publishChannel({ operation, tag, archive, integrity, previ
     throw new Error('The saved tarball differs from the native-tested package.');
   }
   const packageUrl = endpoint + '/' + version;
-  const verify = record => {
-    if (!record || record.name !== packageName || record.version !== version || record.dist?.integrity !== integrity ||
-        record.dist?.attestations?.provenance?.predicateType !== 'https://slsa.dev/provenance/v1') {
+  const hasVerifiedProvenance = record => {
+    if (!record) return false;
+    const provenance = record.dist?.attestations?.provenance;
+    if (record.name !== packageName || record.version !== version || record.dist?.integrity !== integrity ||
+        (provenance && provenance.predicateType !== 'https://slsa.dev/provenance/v1')) {
       throw new Error('Published npm package identity or provenance differs.');
     }
+    return Boolean(provenance);
   };
   if (operation === 'pilot') {
     let record = await read(packageUrl);
+    let uploadError;
     if (!record) {
       // Upload the original tarball. npm computes its SRI on these exact bytes.
-      let uploadError;
       try {
         await run('npm', ['publish', path.resolve(archive), '--access=public', '--tag=next', '--provenance', '--ignore-scripts', '--registry=' + registry]);
       } catch (error) {
         // A disconnected client can lose the response after the registry accepted the bytes.
         uploadError = error;
       }
-      for (let attempt = 0; attempt < 8; attempt++) {
-        record = await read(packageUrl);
-        if (record?.dist?.attestations) break;
-        await wait(2000);
-      }
-      if (!record && uploadError) throw uploadError;
+      record = await read(packageUrl);
     }
-    verify(record);
+    // npm can acknowledge the upload several minutes before serving the version and its provenance.
+    const maxPolls = uploadError ? 8 : 60;
+    for (let attempt = 0; !hasVerifiedProvenance(record); attempt++) {
+      if (attempt === maxPolls) {
+        if (!record && uploadError) throw uploadError;
+        throw new Error('The npm version or its provenance is still unavailable. Wait for registry processing before retrying.');
+      }
+      await wait(uploadError ? 2000 : 10000);
+      record = await read(packageUrl);
+    }
     return;
   }
 
   if (operation !== 'promote' && operation !== 'rollback') throw new Error('Unknown publication operation.');
   if (version.includes('-')) throw new Error('Stable must point to a production version.');
   const expected = previous === 'none' ? null : 'v' + versionFromTag(previous);
-  verify(await read(packageUrl));
+  if (!hasVerifiedProvenance(await read(packageUrl))) throw new Error('The published npm version or its provenance is unavailable.');
   const channels = async () => {
     const pkg = await read(endpoint);
     const release = await read('https://api.github.com/repos/' + repository + '/releases/latest', true);
