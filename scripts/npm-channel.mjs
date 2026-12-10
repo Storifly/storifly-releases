@@ -6,6 +6,8 @@ import { packageName, repository, versionFromTag } from '../lib/manifest.mjs';
 
 const registry = 'https://registry.npmjs.org';
 const endpoint = registry + '/@storifly%2fdesktop';
+const reservationVersion = '0.0.0-bootstrap';
+const reservationIntegrity = 'sha512-ykjkqDYzD3Vn1xeHusfPPEsP/uaPQ4nphBamTU4NhFhaprBTS2gh+tkDzoWp0gJGM4JK5bp2W+xdsgdLR6hl7A==';
 const command = (executable, args) => execFileSync(executable, args, { stdio: 'inherit' });
 
 async function jsonAt(url, gh = false) {
@@ -61,7 +63,12 @@ export async function publishChannel({ operation, tag, archive, integrity, previ
   const channels = async () => {
     const pkg = await read(endpoint);
     const release = await read('https://api.github.com/repos/' + repository + '/releases/latest', true);
-    return { npm: pkg?.['dist-tags']?.latest ? 'v' + pkg['dist-tags'].latest : null, github: release?.tag_name ?? null };
+    const tags = pkg?.['dist-tags'];
+    // npm also assigned latest to the first metadata-only publication. It contains no CLI.
+    const initialReservation = operation === 'promote' && previous === 'none' &&
+      tags?.latest === reservationVersion && tags.bootstrap === reservationVersion &&
+      pkg.name === packageName && pkg.versions?.[reservationVersion]?.dist?.integrity === reservationIntegrity;
+    return { npm: tags?.latest && !initialReservation ? 'v' + tags.latest : null, github: release?.tag_name ?? null };
   };
   const actual = await channels();
   if (![actual.npm, actual.github].every(current => current === expected || current === tag)) {

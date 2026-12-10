@@ -3,7 +3,7 @@
 ## Configure the public distributor
 
 1. Protect the default branch and the release tags. Enable immutable releases before the private Desktop workflow publishes its first candidate. Give the publisher GitHub App installation access to this repository. A published release event from the App starts the public workflow.
-2. Verify ownership of the `@storifly` npm organization and package. As organization owner, use package settings to register the trusted publishers below. If the registry requires an existing package before registration, reserve the name once with a metadata-only prerelease such as `0.0.0-bootstrap`, published with `--tag bootstrap --access public` from an interactive 2FA session. Keep that reservation off `latest`. No Desktop binaries or working CLI are part of the reservation.
+2. Verify ownership of the `@storifly` npm organization and package. The owner reserved `@storifly/desktop@0.0.0-bootstrap` by publishing a tarball containing only `package.json` under `--tag bootstrap --access public` with 2FA. npm also assigned `latest` to that initial reservation. Use package settings to register the trusted publishers below.
 3. On npm, authorize only `Storifly/storifly-releases`, workflow `npm-release.yml`. Create one publisher for environment `npm-pilot` with direct publishing, and a second for `desktop-stable` with dist-tag management. Restrict the environments to protected release tags for pilot and the `main` branch for stable. Set `@osvaldoandrade` as required reviewer on `desktop-stable`. Protect approver and release credentials with 2FA. The jobs use GitHub-hosted runners, Node 24.24.0 and its bundled npm 11.21.3. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 
 ## Candidate and pilot
@@ -25,7 +25,7 @@ Promotion and rollback run from `main` and require approval in `desktop-stable`.
 
 The private Desktop workflow `qualify-release.yml` uses the stored measurements for each published installer. Configure the release GitHub App bot's numeric user ID as the distributor repository variable `STORIFLY_RELEASE_BOT_ID`. The App sends the qualification to `record-performance.yml`, which checks each installer digest, the hardware timings and the compression decision before attesting the public manifest. Stable promotion and rollback require this attestation for their destination version. A repeat uses the existing evidence for that manifest.
 
-Pass the current stable tag in `previous`. For the first promotion, use `none`. The job updates npm and GitHub, reads both back, and tolerates one already pointing to the destination after an interruption. A third version on either channel stops the operation. Inspect concurrent promotions before choosing a new expected value.
+Pass the current stable tag in `previous`. For the first promotion, use `none`. The job recognizes the initial npm reservation by its `bootstrap` tag and the SHA-512 integrity of the published tarball. Owner approval in `desktop-stable` is required to point `latest` at an installable version. The job updates npm and GitHub, reads both back, and tolerates one already pointing to the destination after an interruption. A third version on either channel stops the operation. Inspect concurrent promotions before choosing a new expected value.
 
 ```sh
 gh workflow run npm-release.yml --repo Storifly/storifly-releases --ref main \
