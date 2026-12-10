@@ -264,7 +264,11 @@ test('stable recovers after moving one channel and rejects concurrent promotion'
       moves.push(cmd);
       if (cmd === 'npm') npmLatest = version;
       else if (moves.length === 2) throw Error('GitHub unavailable');
-      else ghLatest = args[2];
+      else {
+        assert.ok(args.includes('--prerelease=false'));
+        assert.ok(args.includes('--latest'));
+        ghLatest = args[2];
+      }
     },
     wait: async () => {}
   };

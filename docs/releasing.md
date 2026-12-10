@@ -12,7 +12,7 @@ The private build publishes the Mac or Mac/Windows candidate as an immutable rel
 
 The `npm-pilot` job publishes those exact bytes with npm provenance under `next`. Test `npx @storifly/desktop@next install` with the pilot. Capture the public tag, original candidate run ID, installer and package digests, pilot results and current stable tags before promotion.
 
-npm can accept a package for processing several minutes before its version and provenance appear in the registry. The pilot job waits up to ten minutes after an accepted upload. If that wait expires, check `npm view @storifly/desktop@<version> dist --json` for the saved integrity and provenance before retrying the failed job. Once the matching version is visible, the retry only verifies it.
+npm can accept a package for processing several minutes before its version and provenance appear in the registry. The pilot job waits up to ten minutes for that metadata, then downloads the public tarball and checks its SHA-512 against the tested archive. If the download initially returns HTTP 404, it allows another ten minutes for the file to appear. If a wait expires, check `npm view @storifly/desktop@<version> dist --json` for the saved integrity and provenance before retrying the failed job. Once the matching version is visible, the retry only verifies it.
 
 If GitHub missed the initial release event, dispatch `operation=build` **on its immutable tag**. If npm publication failed after the tarball was tested and attested, recover using the original run. This verifies the saved bytes again and accepts an existing npm version only when its integrity and provenance match. The original GitHub Actions artifact is retained for 90 days.
 
@@ -25,7 +25,7 @@ If the npm publisher itself needs a fix, merge that fix into the protected distr
 
 ## Promote or roll back
 
-Promotion and rollback run from `main` and require approval in `desktop-stable`. Both use the original published npm tarball, check its GitHub native-test attestation against the public tag commit, and verify the embedded manifest against the immutable release. This also works after the GitHub Actions candidate artifact expires.
+Promotion and rollback run from `main` and require approval in `desktop-stable`. The approved workflow removes the target's GitHub pre-release flag and marks it as latest. Both operations use the original published npm tarball, check its GitHub native-test attestation against the public tag commit, and verify the embedded manifest against the immutable release. This also works after the GitHub Actions candidate artifact expires.
 
 The private Desktop workflow `qualify-release.yml` uses the stored measurements for each published installer. Configure the release GitHub App bot's numeric user ID as the distributor repository variable `STORIFLY_RELEASE_BOT_ID`. The App sends the qualification to `record-performance.yml`, which checks each installer digest, the hardware timings and the compression decision before attesting the public manifest. Stable promotion and rollback require this attestation for their destination version. A repeat uses the existing evidence for that manifest.
 

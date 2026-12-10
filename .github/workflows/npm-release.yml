@@ -287,6 +287,14 @@ jobs:
         env:
           INTEGRITY: ${{ needs.verify.outputs.integrity }}
         run: node scripts/npm-channel.mjs pilot "$TAG" npm-candidate/desktop.tgz "$INTEGRITY"
+      - name: Verify the tarball served by the public npm registry
+        env:
+          INTEGRITY: ${{ needs.verify.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/public-desktop.tgz"
+          node scripts/fetch-published.mjs "$TAG" "$archive" --wait-for-registry
+          node scripts/check-tarball.mjs "$archive" "$INTEGRITY"
 
   stable:
     needs: verify
