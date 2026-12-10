@@ -190,11 +190,11 @@ test('Mac rejects an ordinary file with an expected team before opening', { skip
 
 test('npm registry recovery requires the exact saved bytes and provenance', async () => {
   const archive = path.join(output, 'desktop.tgz'); await fs.writeFile(archive, bytes);
-  const args = { operation: 'pilot', tag, archive, integrity };
+  const args = { operation: 'pilot', tag, archive: path.relative(process.cwd(), archive), integrity };
   let hasPackage = false;
   let published = 0;
   const deps = { read: async () => hasPackage ? record : null, run: async (cmd, args) => {
-    assert.equal(cmd, 'npm'); assert.ok(args.includes(archive)); assert.ok(args.includes('--tag=next')); assert.ok(args.includes('--provenance'));
+    assert.equal(cmd, 'npm'); assert.equal(args[1], archive); assert.ok(args.includes('--tag=next')); assert.ok(args.includes('--provenance'));
     hasPackage = true; published++;
   }, wait: async () => {} };
   await publishChannel(args, deps);

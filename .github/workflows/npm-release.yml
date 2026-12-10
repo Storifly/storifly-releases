@@ -12,7 +12,7 @@ on:
         default: build
         required: true
       release_tag:
-        description: Immutable public release tag for stable promotion or rollback from main
+        description: Original release tag for a recovery ref, stable promotion or rollback
         type: string
       tested_run_id:
         description: Original run containing the sealed npm tarball (retry only)
@@ -26,7 +26,7 @@ permissions:
 
 env:
   NODE_VERSION: '24.24.0'
-  TAG: ${{ (inputs.operation == 'promote' || inputs.operation == 'rollback') && inputs.release_tag || github.ref_name }}
+  TAG: ${{ (inputs.operation == 'retry' || inputs.operation == 'promote' || inputs.operation == 'rollback') && inputs.release_tag || github.ref_name }}
 
 jobs:
   request:
@@ -42,7 +42,10 @@ jobs:
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-][0-9A-Za-z.-]+)?$ ]] || { echo 'Select a versioned release tag.'; exit 1; }
           case "$OPERATION" in
             build) test "$GITHUB_REF" = "refs/tags/$TAG" ;;
-            retry) test "$GITHUB_REF" = "refs/tags/$TAG" && [[ "$SAVED_RUN" =~ ^[0-9]+$ ]] ;;
+            retry)
+              [[ "$SAVED_RUN" =~ ^[1-9][0-9]*$ ]] || { echo 'Select the original tested run ID.'; exit 1; }
+              [[ "$GITHUB_REF" == "refs/tags/$TAG" || "$GITHUB_REF" == "refs/tags/${TAG}-npm-recovery.g${GITHUB_SHA}" ]]
+              ;;
             promote|rollback) test "$GITHUB_REF" = refs/heads/main && test -n "$PREVIOUS" ;;
             *) exit 1 ;;
           esac
@@ -201,9 +204,9 @@ jobs:
           if [[ "$NEW_BUILD" == true ]]; then SAVED_RUN="$GITHUB_RUN_ID"; fi
           [[ "$SAVED_RUN" =~ ^[0-9]+$ ]]
           tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$tag_sha" = "$GITHUB_SHA"; fi
+          if [[ "$GITHUB_REF" == "refs/tags/$TAG" ]]; then test "$tag_sha" = "$GITHUB_SHA"; fi
           source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SAVED_RUN")
-          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$tag_sha" '.head_repository.full_name == $repo and .head_sha == $sha and .path == ".github/workflows/npm-release.yml" and (.event == "workflow_dispatch" or .event == "release")' <<< "$source" >/dev/null
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$tag_sha" --arg tag "$TAG" '.head_repository.full_name == $repo and .head_sha == $sha and .head_branch == $tag and .path == ".github/workflows/npm-release.yml" and (.event == "workflow_dispatch" or .event == "release")' <<< "$source" >/dev/null
           artifact=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$SAVED_RUN/artifacts?per_page=100" | jq -s -er --arg name "npm-candidate-$TAG" '[.[].artifacts[] | select(.expired == false and .name == $name)] | if length == 1 then .[0].id else error("expected one saved candidate") end')
           {
             echo "run=$SAVED_RUN"

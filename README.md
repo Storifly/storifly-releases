@@ -1,10 +1,12 @@
 # Storifly Desktop
 
-Install the latest stable Desktop with Node.js 22.14 or later.
+Install the Desktop pilot with Node.js 22.14 or later.
 
 ```sh
-npx @storifly/desktop@latest install
+npx @storifly/desktop@next install
 ```
+
+After the first stable release is approved, use `npx @storifly/desktop@latest install` for the stable channel. Until then, `latest` points to the package name reservation.
 
 The CLI downloads the installer for your operating system and native CPU, verifies its size, SHA-256 and publisher, then opens it. On macOS, drag Storifly Desktop into Applications. On Windows, follow the setup wizard. The CLI leaves the verified installer in a separate folder in Downloads so the operating system can finish installing it.
 
