@@ -1,0 +1,37 @@
+name: Attest measured installer performance
+
+on:
+  repository_dispatch:
+    types: [desktop-performance-qualified]
+
+permissions: {}
+
+jobs:
+  record:
+    if: >-
+      github.repository == 'Storifly/storifly-releases' && github.ref == 'refs/heads/main' &&
+      github.event.sender.type == 'Bot' && vars.STORIFLY_RELEASE_BOT_ID != '' &&
+      format('{0}', github.event.sender.id) == vars.STORIFLY_RELEASE_BOT_ID
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.24.0'
+      - name: Match measured targets to the immutable public manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/record-performance.mjs
+      - name: Attest the qualifying measurements for this manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/qualification/release-manifest.json
+          predicate-type: https://github.com/Storifly/storifly-releases/attestations/desktop-performance/v1
+          predicate-path: ${{ runner.temp }}/qualification/measurements.json

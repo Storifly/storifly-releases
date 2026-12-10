@@ -1,0 +1,31 @@
+{
+  "name": "@storifly/desktop",
+  "version": "0.0.0-development",
+  "private": true,
+  "description": "Download, verify and open the native Storifly Desktop installer",
+  "type": "module",
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "bin": {
+    "storifly": "bin/storifly.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "release-manifest.json"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Storifly/storifly-releases.git"
+  },
+  "homepage": "https://github.com/Storifly/storifly-releases",
+  "license": "UNLICENSED",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

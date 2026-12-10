@@ -1,0 +1,321 @@
+name: Verified desktop npm distribution
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Build a candidate, retry its npm publication, or move both stable channels
+        type: choice
+        options: [build, retry, promote, rollback]
+        default: build
+        required: true
+      release_tag:
+        description: Immutable public release tag for stable promotion or rollback from main
+        type: string
+      tested_run_id:
+        description: Original run containing the sealed npm tarball (retry only)
+        type: string
+      previous:
+        description: Previously approved stable tag, or none for the first stable promotion
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24.24.0'
+  TAG: ${{ (inputs.operation == 'promote' || inputs.operation == 'rollback') && inputs.release_tag || github.ref_name }}
+
+jobs:
+  request:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate event, release ref and recovery inputs
+        env:
+          OPERATION: ${{ inputs.operation || 'build' }}
+          SAVED_RUN: ${{ inputs.tested_run_id }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-][0-9A-Za-z.-]+)?$ ]] || { echo 'Select a versioned release tag.'; exit 1; }
+          case "$OPERATION" in
+            build) test "$GITHUB_REF" = "refs/tags/$TAG" ;;
+            retry) test "$GITHUB_REF" = "refs/tags/$TAG" && [[ "$SAVED_RUN" =~ ^[0-9]+$ ]] ;;
+            promote|rollback) test "$GITHUB_REF" = refs/heads/main && test -n "$PREVIOUS" ;;
+            *) exit 1 ;;
+          esac
+
+  candidate:
+    needs: request
+    if: github.ref_type == 'tag' && (github.event_name == 'release' || inputs.operation == 'build')
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.pack.outputs.matrix }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Verify immutable release and pack the CLI once
+        id: pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module -e 'import { versionFromTag } from "./lib/manifest.mjs"; versionFromTag(process.env.TAG)'
+          test "$(gh release view "$TAG" --json isImmutable,isDraft --jq '.isImmutable and (.isDraft | not)')" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release verify "$TAG"
+          mkdir "$RUNNER_TEMP/manifest" "$RUNNER_TEMP/npm-candidate"
+          gh release download "$TAG" --pattern release-manifest.json --dir "$RUNNER_TEMP/manifest"
+          gh release verify-asset "$TAG" "$RUNNER_TEMP/manifest/release-manifest.json"
+          npm test
+          stage="$RUNNER_TEMP/package"
+          candidate="$RUNNER_TEMP/npm-candidate"
+          matrix=$(node scripts/prepare-package.mjs "$TAG" "$RUNNER_TEMP/manifest/release-manifest.json" "$stage")
+          npm pack "$stage" --dry-run --ignore-scripts
+          npm pack "$stage" --pack-destination="$candidate" --ignore-scripts
+          mv "$candidate/"*.tgz "$candidate/desktop.tgz"
+          integrity=$(node --input-type=module -e 'import {createHash} from "node:crypto"; import fs from "node:fs"; console.log("sha512-"+createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"))' "$candidate/desktop.tgz")
+          echo "integrity=$integrity" >> "$GITHUB_OUTPUT"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-candidate-${{ github.ref_name }}
+          path: ${{ runner.temp }}/npm-candidate/desktop.tgz
+          if-no-files-found: error
+          retention-days: 90
+
+  native:
+    needs: candidate
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.candidate.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/npm-candidate
+      - name: Install the tarball and download the native installer as a public consumer
+        shell: bash
+        env:
+          INTEGRITY: ${{ needs.candidate.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          candidate="$RUNNER_TEMP/npm-candidate/desktop.tgz"
+          node scripts/check-tarball.mjs "$candidate" "$INTEGRITY"
+          consumer="$RUNNER_TEMP/npm-consumer"
+          npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$consumer" "$candidate"
+          cli="$consumer/node_modules/@storifly/desktop/bin/storifly.mjs"
+          test "$(node "$cli" --version)" = "${TAG#v}"
+          node "$cli" download --output "$RUNNER_TEMP/downloads"
+      - name: Verify the downloaded file against the immutable release attestation
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ matrix.name }}
+        run: gh release verify-asset "$TAG" "$RUNNER_TEMP/downloads/$NAME"
+      - name: Install and launch Desktop in a fresh profile
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          NAME: ${{ matrix.name }}
+        run: node scripts/native-smoke.mjs "$TAG" "$PLATFORM" "$ARCH" "$RUNNER_TEMP/downloads/$NAME" "$RUNNER_TEMP/npm-consumer"
+
+  seal:
+    needs: [candidate, native]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.candidate.outputs.artifact }}
+          merge-multiple: true
+          path: npm-candidate
+      - name: Match the tarball used on every native runner
+        env:
+          INTEGRITY: ${{ needs.candidate.outputs.integrity }}
+        run: test "sha512-$(openssl dgst -sha512 -binary npm-candidate/desktop.tgz | openssl base64 -A)" = "$INTEGRITY"
+      - name: Attest the native-tested npm tarball
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: npm-candidate/desktop.tgz
+
+  verify:
+    needs: [request, candidate, seal]
+    if: >-
+      always() && !cancelled() && needs.request.result == 'success' &&
+      (needs.seal.result == 'success' ||
+       (github.event_name == 'workflow_dispatch' &&
+        ((inputs.operation == 'retry' && github.ref_type == 'tag' && inputs.tested_run_id != '') ||
+         ((inputs.operation == 'promote' || inputs.operation == 'rollback') && github.ref == 'refs/heads/main' && inputs.release_tag != ''))))
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    outputs:
+      artifact: ${{ steps.bundle.outputs.artifact-id }}
+      integrity: ${{ steps.verify.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - id: source
+        if: inputs.operation != 'promote' && inputs.operation != 'rollback'
+        name: Select the saved artifact from its original run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SAVED_RUN: ${{ inputs.tested_run_id }}
+          NEW_BUILD: ${{ needs.seal.result == 'success' }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e 'import { versionFromTag } from "./lib/manifest.mjs"; versionFromTag(process.env.TAG)'
+          if [[ "$NEW_BUILD" == true ]]; then SAVED_RUN="$GITHUB_RUN_ID"; fi
+          [[ "$SAVED_RUN" =~ ^[0-9]+$ ]]
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$tag_sha" = "$GITHUB_SHA"; fi
+          source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SAVED_RUN")
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$tag_sha" '.head_repository.full_name == $repo and .head_sha == $sha and .path == ".github/workflows/npm-release.yml" and (.event == "workflow_dispatch" or .event == "release")' <<< "$source" >/dev/null
+          artifact=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$SAVED_RUN/artifacts?per_page=100" | jq -s -er --arg name "npm-candidate-$TAG" '[.[].artifacts[] | select(.expired == false and .name == $name)] | if length == 1 then .[0].id else error("expected one saved candidate") end')
+          {
+            echo "run=$SAVED_RUN"
+            echo "artifact=$artifact"
+          } >> "$GITHUB_OUTPUT"
+      - if: inputs.operation != 'promote' && inputs.operation != 'rollback'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          run-id: ${{ steps.source.outputs.run }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          merge-multiple: true
+          github-token: ${{ github.token }}
+          path: npm-candidate
+      - name: Recover the published immutable tarball for stable channel changes
+        if: inputs.operation == 'promote' || inputs.operation == 'rollback'
+        run: |
+          mkdir npm-candidate
+          node scripts/fetch-published.mjs "$TAG" npm-candidate/desktop.tgz
+      - id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e 'import { versionFromTag } from "./lib/manifest.mjs"; versionFromTag(process.env.TAG)'
+          tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          integrity=$(node scripts/verify-candidate.mjs "$TAG" "$tag_sha" npm-candidate/desktop.tgz)
+          echo "integrity=$integrity" >> "$GITHUB_OUTPUT"
+
+      - name: Verify performance qualification before a stable channel change
+        if: inputs.operation == 'promote' || inputs.operation == 'rollback'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          manifest="$RUNNER_TEMP/release-manifest.json"
+          tar -xzOf npm-candidate/desktop.tgz package/release-manifest.json > "$manifest"
+          gh attestation verify "$manifest" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/record-performance.yml" \
+            --source-ref refs/heads/main --deny-self-hosted-runners \
+            --predicate-type https://github.com/Storifly/storifly-releases/attestations/desktop-performance/v1
+
+      - id: bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: npm-candidate/desktop.tgz
+          if-no-files-found: error
+          retention-days: 2
+
+  pilot:
+    needs: verify
+    if: >-
+      always() && !cancelled() && needs.verify.result == 'success' &&
+      (github.event_name == 'release' || inputs.operation == 'build' || inputs.operation == 'retry')
+    runs-on: ubuntu-24.04
+    environment: npm-pilot
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    concurrency:
+      group: storifly-npm-pilot
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          path: npm-candidate
+      - name: Publish the saved bytes using npm trusted publishing
+        env:
+          INTEGRITY: ${{ needs.verify.outputs.integrity }}
+        run: node scripts/npm-channel.mjs pilot "$TAG" npm-candidate/desktop.tgz "$INTEGRITY"
+
+  stable:
+    needs: verify
+    if: >-
+      always() && !cancelled() && needs.verify.result == 'success' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && (inputs.operation == 'promote' || inputs.operation == 'rollback')
+    runs-on: ubuntu-24.04
+    environment: desktop-stable
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    concurrency:
+      group: storifly-desktop-stable
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          path: npm-candidate
+      - name: Move GitHub and npm stable channels to the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTEGRITY: ${{ needs.verify.outputs.integrity }}
+          OPERATION: ${{ inputs.operation }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: node scripts/npm-channel.mjs "$OPERATION" "$TAG" npm-candidate/desktop.tgz "$INTEGRITY" "$PREVIOUS"
