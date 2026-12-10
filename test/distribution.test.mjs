@@ -202,11 +202,32 @@ test('npm registry recovery requires the exact saved bytes and provenance', asyn
   assert.equal(published, 1);
   hasPackage = false;
   await publishChannel(args, { ...deps, run: async () => { hasPackage = true; throw Error('lost publish response'); } });
-  for (const existing of [{ ...record, version: '1.2.4' }, { ...record, dist: { integrity: 'bad' } }, { ...record, dist: { integrity } }]) {
+  for (const existing of [{ ...record, version: '1.2.4' }, { ...record, dist: { integrity: 'bad' } },
+    { ...record, dist: { integrity, attestations: { provenance: { predicateType: 'unexpected' } } } }]) {
     await assert.rejects(publishChannel(args, { ...deps, read: async () => existing }), /identity or provenance/);
   }
+  await assert.rejects(publishChannel(args, { ...deps, read: async () => ({ ...record, dist: { integrity } }) }), /provenance is still unavailable/);
   await fs.writeFile(archive, 'bad');
   await assert.rejects(publishChannel(args, deps), /saved tarball/);
+});
+
+test('waits for an accepted npm upload and its provenance through registry processing', async () => {
+  const archive = path.join(output, 'desktop.tgz');
+  await fs.writeFile(archive, bytes);
+  let elapsed = 0;
+  let uploads = 0;
+  const processing = { ...record, dist: { integrity } };
+  const read = async () => {
+    if (elapsed < 90000) return null;
+    if (elapsed < 120000) return processing;
+    return record;
+  };
+  const deps = { read, wait: async ms => { elapsed += ms; }, run: async () => { uploads++; } };
+  await publishChannel({ operation: 'pilot', tag, archive, integrity }, deps);
+  assert.equal(uploads, 1);
+  elapsed = 90000;
+  await publishChannel({ operation: 'pilot', tag, archive, integrity }, deps);
+  assert.equal(uploads, 1);
 });
 
 test('unavailable registries, missing attestations and unsupported stable requests fail closed', async t => {
@@ -223,7 +244,7 @@ test('unavailable registries, missing attestations and unsupported stable reques
   status = 404;
   const deps = { run: async () => { throw Error('publisher unavailable'); }, wait: async () => {} };
   await assert.rejects(publishChannel(args, deps), /publisher unavailable/);
-  await assert.rejects(publishChannel(args, { ...deps, run: async () => {} }), /identity or provenance/);
+  await assert.rejects(publishChannel(args, { ...deps, run: async () => {} }), /registry processing/);
   await assert.rejects(publishChannel({ ...args, operation: 'wipe' }), /Unknown publication/);
   await assert.rejects(publishChannel({ ...args, operation: 'promote', tag: tag + '-rc.1' }), /production version/);
   await assert.rejects(publishChannel({ ...args, operation: 'rollback', previous: 'invalid' }), /Invalid release tag/);
