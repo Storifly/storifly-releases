@@ -1,0 +1,83 @@
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { packageName, repository, versionFromTag } from '../lib/manifest.mjs';
+
+const registry = 'https://registry.npmjs.org';
+const endpoint = registry + '/@storifly%2fdesktop';
+const command = (executable, args) => execFileSync(executable, args, { stdio: 'inherit' });
+
+async function jsonAt(url, gh = false) {
+  const headers = gh && process.env.GH_TOKEN ? { Authorization: 'Bearer ' + process.env.GH_TOKEN } : {};
+  const response = await fetch(url, { headers, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(30_000) });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error('Cannot read publication metadata: HTTP ' + response.status);
+  return response.json();
+}
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export async function publishChannel({ operation, tag, archive, integrity, previous }, {
+  read = jsonAt, run = command, wait = pause
+} = {}) {
+  const version = versionFromTag(tag);
+  const bytes = await fs.readFile(archive);
+  if ('sha512-' + createHash('sha512').update(bytes).digest('base64') !== integrity) {
+    throw new Error('The saved tarball differs from the native-tested package.');
+  }
+  const packageUrl = endpoint + '/' + version;
+  const verify = record => {
+    if (!record || record.name !== packageName || record.version !== version || record.dist?.integrity !== integrity ||
+        record.dist?.attestations?.provenance?.predicateType !== 'https://slsa.dev/provenance/v1') {
+      throw new Error('Published npm package identity or provenance differs.');
+    }
+  };
+  if (operation === 'pilot') {
+    let record = await read(packageUrl);
+    if (!record) {
+      // Upload the original tarball. npm computes its SRI on these exact bytes.
+      let uploadError;
+      try {
+        await run('npm', ['publish', archive, '--access=public', '--tag=next', '--provenance', '--ignore-scripts', '--registry=' + registry]);
+      } catch (error) {
+        // A disconnected client can lose the response after the registry accepted the bytes.
+        uploadError = error;
+      }
+      for (let attempt = 0; attempt < 8; attempt++) {
+        record = await read(packageUrl);
+        if (record?.dist?.attestations) break;
+        await wait(2000);
+      }
+      if (!record && uploadError) throw uploadError;
+    }
+    verify(record);
+    return;
+  }
+
+  if (operation !== 'promote' && operation !== 'rollback') throw new Error('Unknown publication operation.');
+  if (version.includes('-')) throw new Error('Stable must point to a production version.');
+  const expected = previous === 'none' ? null : 'v' + versionFromTag(previous);
+  verify(await read(packageUrl));
+  const channels = async () => {
+    const pkg = await read(endpoint);
+    const release = await read('https://api.github.com/repos/' + repository + '/releases/latest', true);
+    return { npm: pkg?.['dist-tags']?.latest ? 'v' + pkg['dist-tags'].latest : null, github: release?.tag_name ?? null };
+  };
+  const actual = await channels();
+  if (![actual.npm, actual.github].every(current => current === expected || current === tag)) {
+    throw new Error('Stable changed since approval. Inspect both current versions before retrying.');
+  }
+  if (actual.npm !== tag) await run('npm', ['dist-tag', 'add', packageName + '@' + version, 'latest', '--registry=' + registry]);
+  if (actual.github !== tag) await run('gh', ['release', 'edit', tag, '--repo', repository, '--latest']);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const current = await channels();
+    if (current.npm === tag && current.github === tag) return;
+    await wait(2000);
+  }
+  throw new Error('Stable channels have not converged. Retry against the same tested release.');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [operation, tag, archive, integrity, previous] = process.argv.slice(2);
+  await publishChannel({ operation, tag, archive, integrity, previous });
+}
