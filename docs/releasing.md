@@ -19,6 +19,8 @@ gh workflow run npm-release.yml --repo Storifly/storifly-releases --ref "$TAG" \
   -f operation=retry -f tested_run_id="$ORIGINAL_RUN"
 ```
 
+If the npm publisher itself needs a fix, merge that fix into the protected distributor branch. Run the private candidate recovery with `npm_recovery_sha` set to the reviewed distributor commit. After re-verifying the original signed release, the publisher App creates the protected tooling tag `${TAG}-npm-recovery.g${NPM_RECOVERY_SHA}`. Dispatch the retry on that tag with `release_tag="$TAG"` and `tested_run_id="$ORIGINAL_RUN"`. The native-test attestation stays bound to the original release commit. npm records the recovery workflow in its publication provenance.
+
 ## Promote or roll back
 
 Promotion and rollback run from `main` and require approval in `desktop-stable`. Both use the original published npm tarball, check its GitHub native-test attestation against the public tag commit, and verify the embedded manifest against the immutable release. This also works after the GitHub Actions candidate artifact expires.

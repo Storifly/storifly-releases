@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { packageName, repository, versionFromTag } from '../lib/manifest.mjs';
 
@@ -40,7 +41,7 @@ export async function publishChannel({ operation, tag, archive, integrity, previ
       // Upload the original tarball. npm computes its SRI on these exact bytes.
       let uploadError;
       try {
-        await run('npm', ['publish', archive, '--access=public', '--tag=next', '--provenance', '--ignore-scripts', '--registry=' + registry]);
+        await run('npm', ['publish', path.resolve(archive), '--access=public', '--tag=next', '--provenance', '--ignore-scripts', '--registry=' + registry]);
       } catch (error) {
         // A disconnected client can lose the response after the registry accepted the bytes.
         uploadError = error;
