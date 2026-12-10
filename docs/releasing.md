@@ -25,7 +25,7 @@ If the npm publisher itself needs a fix, merge that fix into the protected distr
 
 ## Promote or roll back
 
-Promotion and rollback run from `main` and require approval in `desktop-stable`. Both use the original published npm tarball, check its GitHub native-test attestation against the public tag commit, and verify the embedded manifest against the immutable release. This also works after the GitHub Actions candidate artifact expires.
+Promotion and rollback run from `main` and require approval in `desktop-stable`. The approved workflow removes the target's GitHub pre-release flag and marks it as latest. Both operations use the original published npm tarball, check its GitHub native-test attestation against the public tag commit, and verify the embedded manifest against the immutable release. This also works after the GitHub Actions candidate artifact expires.
 
 The private Desktop workflow `qualify-release.yml` uses the stored measurements for each published installer. Configure the release GitHub App bot's numeric user ID as the distributor repository variable `STORIFLY_RELEASE_BOT_ID`. The App sends the qualification to `record-performance.yml`, which checks each installer digest, the hardware timings and the compression decision before attesting the public manifest. Stable promotion and rollback require this attestation for their destination version. A repeat uses the existing evidence for that manifest.
 

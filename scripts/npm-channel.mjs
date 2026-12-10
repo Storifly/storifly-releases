@@ -83,7 +83,7 @@ export async function publishChannel({ operation, tag, archive, integrity, previ
     throw new Error('Stable changed since approval. Inspect both current versions before retrying.');
   }
   if (actual.npm !== tag) await run('npm', ['dist-tag', 'add', packageName + '@' + version, 'latest', '--registry=' + registry]);
-  if (actual.github !== tag) await run('gh', ['release', 'edit', tag, '--repo', repository, '--latest']);
+  if (actual.github !== tag) await run('gh', ['release', 'edit', tag, '--repo', repository, '--prerelease=false', '--latest']);
   for (let attempt = 0; attempt < 8; attempt++) {
     const current = await channels();
     if (current.npm === tag && current.github === tag) return;
