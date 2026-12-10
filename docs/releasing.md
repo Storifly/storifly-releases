@@ -23,6 +23,8 @@ gh workflow run npm-release.yml --repo Storifly/storifly-releases --ref "$TAG" \
 
 Promotion and rollback run from `main` and require approval in `desktop-stable`. Both use the original published npm tarball, check its GitHub native-test attestation against the public tag commit, and verify the embedded manifest against the immutable release. This also works after the GitHub Actions candidate artifact expires.
 
+The private Desktop workflow `qualify-release.yml` uses the stored measurements for each published installer. Configure the release GitHub App bot's numeric user ID as the distributor repository variable `STORIFLY_RELEASE_BOT_ID`. The App sends the qualification to `record-performance.yml`, which checks each installer digest, the hardware timings and the compression decision before attesting the public manifest. Stable promotion and rollback require this attestation for their destination version. A repeat uses the existing evidence for that manifest.
+
 Pass the current stable tag in `previous`. For the first promotion, use `none`. The job updates npm and GitHub, reads both back, and tolerates one already pointing to the destination after an interruption. A third version on either channel stops the operation. Inspect concurrent promotions before choosing a new expected value.
 
 ```sh

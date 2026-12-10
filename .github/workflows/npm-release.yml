@@ -232,6 +232,19 @@ jobs:
           integrity=$(node scripts/verify-candidate.mjs "$TAG" "$tag_sha" npm-candidate/desktop.tgz)
           echo "integrity=$integrity" >> "$GITHUB_OUTPUT"
 
+      - name: Verify performance qualification before a stable channel change
+        if: inputs.operation == 'promote' || inputs.operation == 'rollback'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          manifest="$RUNNER_TEMP/release-manifest.json"
+          tar -xzOf npm-candidate/desktop.tgz package/release-manifest.json > "$manifest"
+          gh attestation verify "$manifest" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/record-performance.yml" \
+            --source-ref refs/heads/main --deny-self-hosted-runners \
+            --predicate-type https://github.com/Storifly/storifly-releases/attestations/desktop-performance/v1
+
       - id: bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

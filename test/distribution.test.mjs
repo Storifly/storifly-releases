@@ -10,6 +10,7 @@ import { deliver } from '../lib/download.mjs';
 import { selectInstaller, validateManifest, versionFromTag } from '../lib/manifest.mjs';
 import { nativeArchitecture, openInstaller, verifyNative } from '../lib/native.mjs';
 import { publishChannel } from '../scripts/npm-channel.mjs';
+import { matchQualification } from '../scripts/record-performance.mjs';
 
 const bytes = Buffer.from('installer fixture');
 const hash = createHash('sha256').update(bytes).digest('hex');
@@ -34,6 +35,24 @@ beforeEach(async () => {
 afterEach(async () => fs.rm(output, { recursive: true, force: true }));
 const deliverFile = (mode, options = {}) => deliver({ mode, output, manifest, version }, {
   platform: 'darwin', arch: 'arm64', fetchAsset: async () => new Response(bytes), verify: async () => {}, ...options
+});
+
+test('public qualification binds the measured installers and rejects a Studio regression', () => {
+  const raw = Buffer.from(JSON.stringify(manifest));
+  const report = {
+    schemaVersion: 1, tag, sourceSha: manifest.sourceSha, manifestSha256: createHash('sha256').update(raw).digest('hex'),
+    targets: manifest.installers.map(({ platform, arch, size, sha256 }) => ({
+      platform, arch, size, sha256, sourceAsarSha256: hash, previousAsarSha256: hash,
+      evidence: { baseline: hash, candidate: hash, compression: hash },
+      hardware: { coldStartupP95Ms: [100, 103], studioOpenP95Ms: [50, 55], frameP95Ms: [17, 17] },
+      compression: { selected: 'normal', normalBytes: size, maximumBytes: size - 1, normalInstallP50Ms: 100, maximumInstallP50Ms: 120 }
+    }))
+  };
+  assert.deepEqual(matchQualification(report, raw), report);
+  assert.throws(() => matchQualification({ ...report, targets: report.targets.slice(1) }, raw));
+  assert.throws(() => matchQualification({ ...report, manifestSha256: '0'.repeat(64) }, raw));
+  report.targets[1].hardware.studioOpenP95Ms = [51.9, 60.2];
+  assert.throws(() => matchQualification(report, raw), /studioOpenP95Ms/);
 });
 
 test('manifest binds exactly one installer for every platform and architecture in its profile', () => {
