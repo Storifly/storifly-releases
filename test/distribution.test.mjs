@@ -255,6 +255,40 @@ test('stable recovers after moving one channel and rejects concurrent promotion'
   await assert.rejects(publishChannel(args, deps), /since approval/);
 });
 
+test('first promotion accepts only the published metadata reservation on npm', async () => {
+  const archive = path.join(output, 'desktop.tgz');
+  await fs.writeFile(archive, bytes);
+  const args = { operation: 'promote', tag, previous: 'none', archive, integrity };
+  const reservation = '0.0.0-bootstrap';
+  const pinned = 'sha512-ykjkqDYzD3Vn1xeHusfPPEsP/uaPQ4nphBamTU4NhFhaprBTS2gh+tkDzoWp0gJGM4JK5bp2W+xdsgdLR6hl7A==';
+  const tags = { latest: reservation, bootstrap: reservation };
+  const dist = { integrity: 'sha512-unexpected' };
+  const pkg = { name: record.name, 'dist-tags': tags, versions: { [reservation]: { dist } } };
+  let githubLatest = null;
+  const moves = [];
+  const deps = {
+    read: async url => {
+      if (url.endsWith('/releases/latest')) return githubLatest;
+      return url.endsWith('/' + version) ? record : pkg;
+    },
+    run: async cmd => {
+      moves.push(cmd);
+      if (cmd === 'npm') tags.latest = version;
+      if (cmd === 'gh') githubLatest = { tag_name: tag };
+    },
+    wait: async () => {}
+  };
+  await assert.rejects(publishChannel(args, deps), /since approval/);
+  dist.integrity = pinned;
+  await assert.rejects(publishChannel({ ...args, operation: 'rollback' }, deps), /since approval/);
+  tags.bootstrap = '0.0.0-other';
+  await assert.rejects(publishChannel(args, deps), /since approval/);
+  tags.bootstrap = reservation;
+  assert.deepEqual(moves, []);
+  await publishChannel(args, deps);
+  assert.deepEqual(moves, ['npm', 'gh']);
+});
+
 test('the packed npm artifact installs offline in a clean consumer and reports its immutable version', async () => {
   const manifestFile = path.join(output, 'manifest.json'); const stage = path.join(output, 'stage');
   await fs.writeFile(manifestFile, JSON.stringify(makeManifest('macos-windows')));
